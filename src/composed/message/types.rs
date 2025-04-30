@@ -364,12 +364,30 @@ impl Message {
     /// Encrypt the message in SEIPDv2 format to a list of public keys `pkeys`.
     pub fn encrypt_to_keys_seipdv2<R: CryptoRng + Rng>(
         &self,
-        mut rng: R,
+        rng: R,
         alg: SymmetricKeyAlgorithm,
         aead: AeadAlgorithm,
         chunk_size: u8,
         pkeys: &[&impl PublicKeyTrait],
     ) -> Result<Self> {
+        self.encrypt_to_keys_seipdv2_and_return_session_key(
+            rng,
+            alg,
+            aead,
+            chunk_size,
+            pkeys,
+        ).map(|(m, _)| m)
+    }
+
+    /// Encrypt the message in SEIPDv2 format to a list of public keys `pkeys`.
+    pub fn encrypt_to_keys_seipdv2_and_return_session_key<R: CryptoRng + Rng>(
+        &self,
+        mut rng: R,
+        alg: SymmetricKeyAlgorithm,
+        aead: AeadAlgorithm,
+        chunk_size: u8,
+        pkeys: &[&impl PublicKeyTrait],
+    ) -> Result<(Self, zeroize::Zeroizing<Vec<u8>>)> {
         // 1. Generate a session key.
         let session_key = alg.new_session_key(&mut rng);
 
@@ -388,6 +406,7 @@ impl Message {
 
         // 3. Encrypt (sym) the data using the session key.
         self.encrypt_symmetric_seipdv2(&mut rng, esk, alg, aead, chunk_size, &session_key)
+            .map(|v| (v, session_key))
     }
 
     /// Encrypt the message in SEIPDv1 format to a password `msg_pw`.
@@ -640,12 +659,22 @@ impl Message {
     where
         G: FnOnce() -> String + Clone,
     {
+        self.decrypt_and_return_session_key(key_pw, keys)
+            .map(|(m, keys, _)| (m, keys))
+    }
+
+    /// Decrypt the message using the given key.
+    /// Returns a message decrypter, and a list of [KeyId]s that are valid recipients of this message.
+    pub fn decrypt_and_return_session_key<G>(&self, key_pw: G, keys: &[&SignedSecretKey]) -> Result<(Message, Vec<KeyId>, PlainSessionKey)>
+    where
+        G: FnOnce() -> String + Clone,
+    {
         match self {
             Message::Compressed { .. } | Message::Literal { .. } => {
                 bail!("not encrypted");
             }
             Message::Signed { message, .. } => match message {
-                Some(message) => message.as_ref().decrypt(key_pw, keys),
+                Some(message) => message.as_ref().decrypt_and_return_session_key(key_pw, keys),
                 None => bail!("not encrypted"),
             },
             Message::Encrypted { esk, edata, .. } => {
@@ -746,9 +775,9 @@ impl Message {
                 };
 
                 let ids = session_keys.into_iter().map(|(k, _)| k).collect();
-                let msg = edata.decrypt(session_key)?;
+                let msg = edata.decrypt(session_key.clone())?;
 
-                Ok((msg, ids))
+                Ok((msg, ids, session_key))
             }
         }
     }
